@@ -79,7 +79,7 @@ async def chat(request: ChatRequest):
     if memory_context:
         messages.append({"role": "system", "content": memory_context})
     messages.extend({"role": item["role"], "content": item["content"]} for item in history)
-    messages.append({"role": "user", "content": request.message))
+    messages.append({"role": "user", "content": request.message})
     try:
         reply = await agent.reply(messages)
     except OllamaUnavailable as exc:
