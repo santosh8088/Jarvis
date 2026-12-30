@@ -137,6 +137,7 @@ class ConversationStore:
 
     def delete_memory(self, memory_id: int) -> bool:
         with self._connect() as db:
+            db.execute("DELETE FROM memory_embeddings WHERE memory_id = ?", (memory_id,))
             cursor = db.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
         return cursor.rowcount > 0
 
