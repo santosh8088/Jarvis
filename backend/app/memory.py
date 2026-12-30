@@ -1,3 +1,5 @@
+import json
+import math
 import re
 import sqlite3
 from pathlib import Path
@@ -51,6 +53,12 @@ class ConversationStore:
             )""")
             db.execute("""CREATE INDEX IF NOT EXISTS idx_memories_category
                 ON memories(category, updated_at)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS memory_embeddings (
+                memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+                model TEXT NOT NULL,
+                vector_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )""")
 
     def add_message(self, conversation_id: str, role: str, content: str) -> None:
         if role not in {"user", "assistant"}:
@@ -131,6 +139,54 @@ class ConversationStore:
         with self._connect() as db:
             cursor = db.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
         return cursor.rowcount > 0
+
+
+    def save_embedding(self, memory_id: int, model: str, vector: list[float]) -> None:
+        if not vector or len(vector) > 16384:
+            return
+        encoded = json.dumps([float(value) for value in vector])
+        with self._connect() as db:
+            db.execute(
+                """INSERT INTO memory_embeddings(memory_id, model, vector_json)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(memory_id) DO UPDATE SET model=excluded.model,
+                   vector_json=excluded.vector_json, updated_at=CURRENT_TIMESTAMP""",
+                (memory_id, model, encoded),
+            )
+
+    def semantic_memories(
+        self, vector: list[float], model: str, limit: int = 8, threshold: float = 0.35
+    ) -> list[dict[str, Any]]:
+        if not vector:
+            return []
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT m.*, e.vector_json FROM memories m
+                   JOIN memory_embeddings e ON e.memory_id = m.id
+                   WHERE e.model = ?""",
+                (model,),
+            ).fetchall()
+        query_norm = math.sqrt(sum(value * value for value in vector))
+        if query_norm == 0:
+            return []
+        ranked: list[tuple[float, dict[str, Any]]] = []
+        for row in rows:
+            item = dict(row)
+            try:
+                candidate = json.loads(item.pop("vector_json"))
+                if len(candidate) != len(vector):
+                    continue
+                candidate_norm = math.sqrt(sum(value * value for value in candidate))
+                if candidate_norm == 0:
+                    continue
+                score = sum(a * b for a, b in zip(vector, candidate)) / (query_norm * candidate_norm)
+                if score >= threshold:
+                    item["similarity"] = round(score, 4)
+                    ranked.append((score, item))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+        ranked.sort(key=lambda pair: pair[0], reverse=True)
+        return [item for _, item in ranked[:max(1, min(limit, 20))]]
 
     def relevant_memories(self, message: str, limit: int = 8) -> list[dict[str, Any]]:
         """Rank memories by lexical relevance without requiring an embedding model."""
