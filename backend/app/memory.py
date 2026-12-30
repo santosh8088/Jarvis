@@ -133,28 +133,51 @@ class ConversationStore:
         return cursor.rowcount > 0
 
     def relevant_memories(self, message: str, limit: int = 8) -> list[dict[str, Any]]:
-        words = re.findall(r"[A-Za-z0-9_]{3,}", message.lower())
-        unique_words = list(dict.fromkeys(words))[:8]
-        if not unique_words:
-            return self.list_memories(limit=limit)
-        clauses = " OR ".join("content LIKE ?" for _ in unique_words)
-        params = [f"%{word}%" for word in unique_words]
-        params.append(max(1, min(limit, 20)))
+        """Rank memories by lexical relevance without requiring an embedding model."""
+        stop_words = {
+            "about", "after", "again", "also", "and", "are", "can", "could",
+            "did", "does", "for", "from", "how", "into", "just", "like",
+            "more", "most", "that", "the", "then", "there", "these", "they",
+            "this", "those", "what", "when", "where", "which", "who", "will",
+            "with", "would", "your", "you",
+        }
+        tokens = set(re.findall(r"[a-z0-9_]{2,}", message.lower())) - stop_words
+        if not tokens:
+            return []
+
         with self._connect() as db:
-            rows = db.execute(
-                f"SELECT * FROM memories WHERE {clauses} ORDER BY updated_at DESC LIMIT ?",
-                params,
-            ).fetchall()
-        return [dict(row) for row in rows]
+            rows = db.execute("SELECT * FROM memories").fetchall()
+
+        ranked: list[tuple[float, dict[str, Any]]] = []
+        for row in rows:
+            item = dict(row)
+            content_tokens = set(re.findall(r"[a-z0-9_]{2,}", item["content"].lower()))
+            category_tokens = set(re.findall(r"[a-z0-9_]{2,}", item["category"].lower()))
+            overlap = tokens & (content_tokens | category_tokens)
+            if not overlap:
+                continue
+            score = len(overlap) / max(1, len(tokens))
+            score += 0.15 * len(tokens & content_tokens) / max(1, len(content_tokens))
+            if message.strip().lower() in item["content"].lower():
+                score += 1.0
+            ranked.append((score, item))
+
+        ranked.sort(
+            key=lambda pair: (pair[0], pair[1]["updated_at"], pair[1]["id"]),
+            reverse=True,
+        )
+        return [item for _, item in ranked[:max(1, min(limit, 20))]]
 
     def remember_from_message(self, message: str) -> dict[str, Any] | None:
-        """Conservatively save explicit remember requests and clear preference statements."""
+        """Save only explicit first-person memory requests and clear preference/project statements."""
         text = message.strip()
         patterns = (
             (r"(?i)^remember(?: that)?\s+(.+)$", "user_fact"),
+            (r"(?i)^please remember(?: that)?\s+(.+)$", "user_fact"),
             (r"(?i)^my preference is\s+(.+)$", "preference"),
             (r"(?i)^i prefer\s+(.+)$", "preference"),
             (r"(?i)^i am working on\s+(.+)$", "project"),
+            (r"(?i)^i(?:'m| am) building\s+(.+)$", "project"),
             (r"(?i)^my current project is\s+(.+)$", "project"),
         )
         for pattern, category in patterns:
