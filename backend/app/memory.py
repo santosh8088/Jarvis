@@ -128,6 +128,7 @@ class ConversationStore:
         if not is_safe_memory(content):
             raise ValueError("Memory appears to contain a credential and was rejected")
         with self._connect() as db:
+            db.execute("DELETE FROM memory_embeddings WHERE memory_id = ?", (memory_id,))
             db.execute(
                 """UPDATE memories SET category = ?, content = ?,
                    updated_at = CURRENT_TIMESTAMP WHERE id = ?""",
