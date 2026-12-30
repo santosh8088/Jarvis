@@ -68,3 +68,12 @@ def test_semantic_memory_cosine_ranking_and_delete_cleanup(tmp_path):
 
     assert store.delete_memory(first["id"]) is True
     assert store.semantic_memories([1.0, 0.0, 0.0], "test-embed") == []
+
+
+def test_memory_update_invalidates_old_embedding(tmp_path):
+    store = ConversationStore(str(tmp_path / "jarvis.db"))
+    saved = store.add_memory("project", "Old project description")
+    store.save_embedding(saved["id"], "test-embed", [1.0, 0.0])
+    store.update_memory(saved["id"], "project", "New project description")
+
+    assert store.semantic_memories([1.0, 0.0], "test-embed") == []
