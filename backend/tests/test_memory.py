@@ -53,3 +53,18 @@ def test_explicit_build_and_please_remember_extraction(tmp_path):
     assert project["category"] == "project"
     assert preference["category"] == "user_fact"
     assert len(store.list_memories()) == 2
+
+
+def test_semantic_memory_cosine_ranking_and_delete_cleanup(tmp_path):
+    store = ConversationStore(str(tmp_path / "jarvis.db"))
+    first = store.add_memory("project", "Building JARVIS with Nemotron")
+    second = store.add_memory("preference", "Likes concise answers")
+    store.save_embedding(first["id"], "test-embed", [1.0, 0.0, 0.0])
+    store.save_embedding(second["id"], "test-embed", [0.0, 1.0, 0.0])
+
+    results = store.semantic_memories([0.9, 0.1, 0.0], "test-embed")
+    assert results[0]["id"] == first["id"]
+    assert results[0]["similarity"] > 0.9
+
+    assert store.delete_memory(first["id"]) is True
+    assert store.semantic_memories([1.0, 0.0, 0.0], "test-embed") == []
