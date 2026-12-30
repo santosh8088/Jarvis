@@ -6,6 +6,7 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen2.5:3b"
     jarvis_db_path: str = "./data/jarvis.db"
     ollama_timeout_seconds: float = 90.0
+    ollama_embedding_model: str = "nomic-embed-text"
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 @lru_cache
