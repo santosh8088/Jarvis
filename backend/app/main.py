@@ -68,7 +68,13 @@ async def status():
 async def chat(request: ChatRequest):
     conversation_id = request.conversation_id or str(uuid4())
     history = store.get_messages(conversation_id, limit=30)
-    memories = store.relevant_memories(request.message, limit=8)
+    query_vector = await agent.embed(request.message)
+    memories = (
+        store.semantic_memories(query_vector, settings.ollama_embedding_model, limit=8)
+        if query_vector else []
+    )
+    if not memories:
+        memories = store.relevant_memories(request.message, limit=8)
     memory_context = ""
     if memories:
         memory_context = (
@@ -86,7 +92,11 @@ async def chat(request: ChatRequest):
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     store.add_message(conversation_id, "user", request.message)
     store.add_message(conversation_id, "assistant", reply)
-    store.remember_from_message(request.message)
+    saved_memory = store.remember_from_message(request.message)
+    if saved_memory:
+        memory_vector = await agent.embed(saved_memory["content"])
+        if memory_vector:
+            store.save_embedding(saved_memory["id"], settings.ollama_embedding_model, memory_vector)
     return ChatResponse(
         conversation_id=conversation_id,
         reply=reply,
@@ -114,7 +124,11 @@ async def list_memories(
 @app.post("/api/v1/memories", status_code=201)
 async def create_memory(request: MemoryCreate):
     try:
-        return store.add_memory(request.category, request.content, source="api")
+        saved = store.add_memory(request.category, request.content, source="api")
+        vector = await agent.embed(saved["content"])
+        if vector:
+            store.save_embedding(saved["id"], settings.ollama_embedding_model, vector)
+        return saved
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -127,6 +141,9 @@ async def update_memory(memory_id: int, request: MemoryUpdate):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if result is None:
         raise HTTPException(status_code=404, detail="Memory not found")
+    vector = await agent.embed(result["content"])
+    if vector:
+        store.save_embedding(result["id"], settings.ollama_embedding_model, vector)
     return result
 
 
