@@ -1,9 +1,23 @@
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
 
+
+_SECRET_PATTERNS = (
+    re.compile(r"(?i)\b(password|passwd|api[_ -]?key|access[_ -]?token|secret)\b\s*[:=]\s*\S+"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b"),
+)
+
+
+def is_safe_memory(value: str) -> bool:
+    text = value.strip()
+    return bool(text) and not any(pattern.search(text) for pattern in _SECRET_PATTERNS)
+
+
 class ConversationStore:
-    """Local SQLite conversation history; credentials are never stored here."""
+    """Local SQLite conversation history and user-approved/useful long-term memories."""
+
     def __init__(self, db_path: str):
         self.db_path = db_path
         if db_path != ":memory:":
@@ -26,17 +40,127 @@ class ConversationStore:
             )""")
             db.execute("""CREATE INDEX IF NOT EXISTS idx_messages_conversation
                 ON messages(conversation_id, id)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category TEXT NOT NULL,
+                content TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'user',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(category, content)
+            )""")
+            db.execute("""CREATE INDEX IF NOT EXISTS idx_memories_category
+                ON memories(category, updated_at)""")
 
     def add_message(self, conversation_id: str, role: str, content: str) -> None:
         if role not in {"user", "assistant"}:
             raise ValueError("Unsupported message role")
         with self._connect() as db:
-            db.execute("INSERT INTO messages(conversation_id, role, content) VALUES (?, ?, ?)",
-                       (conversation_id, role, content))
+            db.execute(
+                "INSERT INTO messages(conversation_id, role, content) VALUES (?, ?, ?)",
+                (conversation_id, role, content),
+            )
 
     def get_messages(self, conversation_id: str, limit: int = 100) -> list[dict[str, Any]]:
         with self._connect() as db:
-            rows = db.execute("""SELECT role, content, created_at FROM messages
-                WHERE conversation_id = ? ORDER BY id DESC LIMIT ?""",
-                (conversation_id, max(1, min(limit, 500)))).fetchall()
+            rows = db.execute(
+                """SELECT role, content, created_at FROM messages
+                   WHERE conversation_id = ? ORDER BY id DESC LIMIT ?""",
+                (conversation_id, max(1, min(limit, 500))),
+            ).fetchall()
         return [dict(row) for row in reversed(rows)]
+
+    def add_memory(self, category: str, content: str, source: str = "user") -> dict[str, Any]:
+        category = category.strip().lower()
+        content = content.strip()
+        if not category or len(category) > 40:
+            raise ValueError("Category must contain 1-40 characters")
+        if not content or len(content) > 2000:
+            raise ValueError("Memory content must contain 1-2000 characters")
+        if not is_safe_memory(content):
+            raise ValueError("Memory appears to contain a credential and was rejected")
+        with self._connect() as db:
+            db.execute(
+                """INSERT INTO memories(category, content, source) VALUES (?, ?, ?)
+                   ON CONFLICT(category, content) DO UPDATE SET
+                   source=excluded.source, updated_at=CURRENT_TIMESTAMP""",
+                (category, content, source[:80]),
+            )
+            row = db.execute(
+                "SELECT * FROM memories WHERE category = ? AND content = ?",
+                (category, content),
+            ).fetchone()
+        return dict(row)
+
+    def get_memory(self, memory_id: int) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_memories(self, query: str | None = None, category: str | None = None,
+                      limit: int = 100) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM memories WHERE 1=1"
+        params: list[Any] = []
+        if category:
+            sql += " AND category = ?"
+            params.append(category.strip().lower())
+        if query and query.strip():
+            sql += " AND content LIKE ?"
+            params.append(f"%{query.strip()[:100]}%")
+        sql += " ORDER BY updated_at DESC, id DESC LIMIT ?"
+        params.append(max(1, min(limit, 500)))
+        with self._connect() as db:
+            rows = db.execute(sql, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_memory(self, memory_id: int, category: str, content: str) -> dict[str, Any] | None:
+        category, content = category.strip().lower(), content.strip()
+        if not category or len(category) > 40 or not content or len(content) > 2000:
+            raise ValueError("Invalid memory category or content length")
+        if not is_safe_memory(content):
+            raise ValueError("Memory appears to contain a credential and was rejected")
+        with self._connect() as db:
+            db.execute(
+                """UPDATE memories SET category = ?, content = ?,
+                   updated_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                (category, content, memory_id),
+            )
+        return self.get_memory(memory_id)
+
+    def delete_memory(self, memory_id: int) -> bool:
+        with self._connect() as db:
+            cursor = db.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+        return cursor.rowcount > 0
+
+    def relevant_memories(self, message: str, limit: int = 8) -> list[dict[str, Any]]:
+        words = re.findall(r"[A-Za-z0-9_]{3,}", message.lower())
+        unique_words = list(dict.fromkeys(words))[:8]
+        if not unique_words:
+            return self.list_memories(limit=limit)
+        clauses = " OR ".join("content LIKE ?" for _ in unique_words)
+        params = [f"%{word}%" for word in unique_words]
+        params.append(max(1, min(limit, 20)))
+        with self._connect() as db:
+            rows = db.execute(
+                f"SELECT * FROM memories WHERE {clauses} ORDER BY updated_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def remember_from_message(self, message: str) -> dict[str, Any] | None:
+        """Conservatively save explicit remember requests and clear preference statements."""
+        text = message.strip()
+        patterns = (
+            (r"(?i)^remember(?: that)?\s+(.+)$", "user_fact"),
+            (r"(?i)^my preference is\s+(.+)$", "preference"),
+            (r"(?i)^i prefer\s+(.+)$", "preference"),
+            (r"(?i)^i am working on\s+(.+)$", "project"),
+            (r"(?i)^my current project is\s+(.+)$", "project"),
+        )
+        for pattern, category in patterns:
+            match = re.match(pattern, text)
+            if match:
+                content = match.group(1).strip().rstrip(".")
+                if len(content) >= 3 and is_safe_memory(content):
+                    return self.add_memory(category, content, source="conversation")
+        return None
