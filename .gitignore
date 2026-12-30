@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.env
+*.db
+*.sqlite3
+backend/data/
+.gradle/
+**/build/
+local.properties
+*.iml
+.idea/
+.DS_Store
+*.log
