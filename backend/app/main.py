@@ -73,8 +73,10 @@ async def chat(request: ChatRequest):
         store.semantic_memories(query_vector, settings.ollama_embedding_model, limit=8)
         if query_vector else []
     )
-    if not memories:
-        memories = store.relevant_memories(request.message, limit=8)
+    lexical_memories = store.relevant_memories(request.message, limit=8)
+    known_ids = {item["id"] for item in memories}
+    memories.extend(item for item in lexical_memories if item["id"] not in known_ids)
+    memories = memories[:8]
     memory_context = ""
     if memories:
         memory_context = (
