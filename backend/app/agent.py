@@ -44,3 +44,24 @@ class LocalAgent:
             return any(m.get("name", "").split(":")[0] == target for m in models)
         except (httpx.HTTPError, ValueError, AttributeError):
             return False
+
+    async def embed(self, text: str) -> list[float] | None:
+        """Create a local vector using Ollama's embedding endpoint."""
+        url = self.settings.ollama_base_url.rstrip("/") + "/api/embed"
+        try:
+            async with httpx.AsyncClient(timeout=self.settings.ollama_timeout_seconds) as client:
+                response = await client.post(
+                    url,
+                    json={"model": self.settings.ollama_embedding_model, "input": text},
+                )
+                response.raise_for_status()
+                data = response.json()
+            embeddings = data.get("embeddings")
+            if not embeddings or not isinstance(embeddings[0], list):
+                return None
+            vector = embeddings[0]
+            if not vector or not all(isinstance(value, (int, float)) for value in vector):
+                return None
+            return [float(value) for value in vector]
+        except (httpx.HTTPError, ValueError, TypeError, KeyError):
+            return None
