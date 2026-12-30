@@ -8,12 +8,13 @@ Local-first personal AI assistant with an Android client and Windows-hosted runt
 - Android: Kotlin, Jetpack Compose, MVVM, OkHttp.
 - Backend: Python 3.11+, FastAPI, Pydantic.
 - Inference: local Ollama; no paid API required.
-- Memory: SQLite conversation history.
+- Memory: SQLite conversation history, explicit fact capture, local Ollama embeddings, cosine semantic retrieval, and lexical fallback.
 - Safety: no shell/file execution endpoint. Future tools must be allowlisted and approval-gated.
 
 ## Windows quick start
 1. Install Python 3.11+ and https://ollama.com/download.
-2. Run `ollama pull qwen2.5:3b`.
+2. Run `ollama pull nemotron-3-nano:4b` and `ollama pull nomic-embed-text`.
+   - Set `OLLAMA_MODEL=nemotron-3-nano:4b` and `OLLAMA_EMBEDDING_MODEL=nomic-embed-text` in `backend/.env`.
 3. Run:
 ```powershell
 cd backend
@@ -36,6 +37,7 @@ Open `android/` in Android Studio and run the app.
 - `GET /api/v1/status`
 - `POST /api/v1/chat`
 - `GET /api/v1/conversations/{conversation_id}`
+- `GET /api/v1/memories` / `POST /api/v1/memories` / `PUT` / `DELETE`
 - OpenAPI docs: `/docs`
 
 ## Tests
